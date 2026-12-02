@@ -52,10 +52,41 @@ public class SuaLichTrinhActivity extends AppCompatActivity {
     private int maChuyenDi = 1;
     private int maHoatDong = -1;
 
+    private static final String PREFS_END_TIME = "sua_lich_trinh_end_time_prefs";
+
     private String selectedType = "DI CHUYỂN";
     private String selectedDateDb = "2026-12-01";
     private String selectedStartTime = "09:00";
     private String selectedEndTime = "10:30";
+
+    private String getEndTimeKey(int tripId, int activityId) {
+        return "end_time_" + tripId + "_" + activityId;
+    }
+
+    private int parseTimeToMinutes(String timeStr) {
+        if (timeStr == null || !timeStr.contains(":")) return -1;
+        try {
+            String[] parts = timeStr.trim().split(":");
+            if (parts.length == 2) {
+                int h = Integer.parseInt(parts[0]);
+                int m = Integer.parseInt(parts[1]);
+                if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+                    return h * 60 + m;
+                }
+            }
+        } catch (NumberFormatException ignored) {}
+        return -1;
+    }
+
+    private String getDefaultEndTimeFor(String startTimeStr) {
+        int startMins = parseTimeToMinutes(startTimeStr);
+        int defaultTenThirty = 10 * 60 + 30;
+        if (startMins < 0 || startMins < defaultTenThirty) {
+            return "10:30";
+        }
+        int fallbackMins = Math.min(startMins + 90, 23 * 60 + 59);
+        return String.format(Locale.US, "%02d:%02d", fallbackMins / 60, fallbackMins % 60);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -136,6 +167,7 @@ public class SuaLichTrinhActivity extends AppCompatActivity {
             return;
         }
 
+        maChuyenDi = existingItem.getMaChuyenDi();
         binding.tvHeaderTitle.setText("Chỉnh sửa hoạt động");
         binding.btnDelete.setVisibility(View.VISIBLE);
 
@@ -169,6 +201,25 @@ public class SuaLichTrinhActivity extends AppCompatActivity {
         if (existingItem.getGioBatDau() != null && !existingItem.getGioBatDau().isEmpty()) {
             selectedStartTime = existingItem.getGioBatDau();
             binding.tvStartTime.setText(selectedStartTime);
+        }
+
+        String savedEndTime = getSharedPreferences(PREFS_END_TIME, MODE_PRIVATE)
+                .getString(getEndTimeKey(existingItem.getMaChuyenDi(), maHoatDong), null);
+        int startMins = parseTimeToMinutes(selectedStartTime);
+        if (savedEndTime != null && !savedEndTime.trim().isEmpty()) {
+            String trimmedEnd = savedEndTime.trim();
+            int savedEndMins = parseTimeToMinutes(trimmedEnd);
+            if (startMins >= 0 && savedEndMins <= startMins) {
+                selectedEndTime = getDefaultEndTimeFor(selectedStartTime);
+                binding.tvEndTime.setText(selectedEndTime);
+                Toast.makeText(this, "Giờ kết thúc vượt quá ngày diễn ra nên đã đặt về mặc định (" + selectedEndTime + "), vui lòng chỉnh sửa lại!", Toast.LENGTH_LONG).show();
+            } else {
+                selectedEndTime = trimmedEnd;
+                binding.tvEndTime.setText(selectedEndTime);
+            }
+        } else {
+            selectedEndTime = getDefaultEndTimeFor(selectedStartTime);
+            binding.tvEndTime.setText(selectedEndTime);
         }
 
         LichTrinh.LoaiHoatDong loai = existingItem.getLoaiHoatDong();
@@ -231,6 +282,10 @@ public class SuaLichTrinhActivity extends AppCompatActivity {
                 .setPositiveButton("Xóa", (dialog, which) -> {
                     boolean success = lichTrinhDAO.xoaHoatDong(maHoatDong);
                     if (success) {
+                        getSharedPreferences(PREFS_END_TIME, MODE_PRIVATE)
+                                .edit()
+                                .remove(getEndTimeKey(maChuyenDi, maHoatDong))
+                                .apply();
                         if (existingChiPhi != null) {
                             chiPhiDAO.xoaChiPhi(existingChiPhi.getMaChiPhi());
                         }
@@ -279,18 +334,64 @@ public class SuaLichTrinhActivity extends AppCompatActivity {
     }
 
     private void showTimePicker(boolean isStart) {
-        Calendar calendar = Calendar.getInstance();
         int hour = isStart ? 9 : 10;
         int minute = isStart ? 0 : 30;
 
+        String currentTime = isStart ? selectedStartTime : selectedEndTime;
+        if (currentTime != null && currentTime.contains(":")) {
+            try {
+                String[] parts = currentTime.trim().split(":");
+                if (parts.length == 2) {
+                    int parsedHour = Integer.parseInt(parts[0]);
+                    int parsedMinute = Integer.parseInt(parts[1]);
+                    if (parsedHour >= 0 && parsedHour <= 23 && parsedMinute >= 0 && parsedMinute <= 59) {
+                        hour = parsedHour;
+                        minute = parsedMinute;
+                    }
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+
         TimePickerDialog dialog = new TimePickerDialog(this, (view, hourOfDay, minuteOfHour) -> {
-            String formattedTime = String.format(Locale.getDefault(), "%02d:%02d", hourOfDay, minuteOfHour);
+            String formattedTime = String.format(Locale.US, "%02d:%02d", hourOfDay, minuteOfHour);
+            int chosenMins = hourOfDay * 60 + minuteOfHour;
             if (isStart) {
+                if (chosenMins >= 23 * 60 + 59) {
+                    selectedStartTime = "09:00";
+                    selectedEndTime = "10:30";
+                    binding.tvStartTime.setText(selectedStartTime);
+                    binding.tvEndTime.setText(selectedEndTime);
+                    new androidx.appcompat.app.AlertDialog.Builder(this)
+                            .setTitle("Thời gian không hợp lệ")
+                            .setMessage("Giờ bắt đầu (23:59) không còn khoảng thời gian kết thúc trong cùng ngày.\n\nĐã đặt về mặc định (09:00 - 10:30) để bạn tự chỉnh sửa.")
+                            .setPositiveButton("Chọn lại", (d, w) -> showTimePicker(true))
+                            .setNegativeButton("Đóng", null)
+                            .show();
+                    return;
+                }
                 selectedStartTime = formattedTime;
                 binding.tvStartTime.setText(selectedStartTime);
+                int currentEndMins = parseTimeToMinutes(selectedEndTime);
+                if (currentEndMins <= chosenMins) {
+                    selectedEndTime = getDefaultEndTimeFor(selectedStartTime);
+                    binding.tvEndTime.setText(selectedEndTime);
+                }
             } else {
-                selectedEndTime = formattedTime;
-                binding.tvEndTime.setText(selectedEndTime);
+                int startMins = parseTimeToMinutes(selectedStartTime);
+                if (startMins >= 0 && chosenMins <= startMins) {
+                    String defaultEnd = getDefaultEndTimeFor(selectedStartTime);
+                    selectedEndTime = defaultEnd;
+                    binding.tvEndTime.setText(selectedEndTime);
+                    new androidx.appcompat.app.AlertDialog.Builder(this)
+                            .setTitle("Thời gian không hợp lệ")
+                            .setMessage("Giờ kết thúc (" + formattedTime + ") vượt quá ngày diễn ra hoặc nhỏ hơn/bằng giờ bắt đầu (" + selectedStartTime + ").\n\nĐã đặt về mặc định (" + defaultEnd + ") để bạn tự chỉnh sửa.")
+                            .setPositiveButton("Chọn lại", (d, w) -> showTimePicker(false))
+                            .setNegativeButton("Đóng", null)
+                            .show();
+                } else {
+                    selectedEndTime = formattedTime;
+                    binding.tvEndTime.setText(selectedEndTime);
+                }
             }
         }, hour, minute, true);
 
@@ -311,6 +412,15 @@ public class SuaLichTrinhActivity extends AppCompatActivity {
         if (selectedDateDb == null || selectedDateDb.isEmpty()) {
             Toast.makeText(this, "Vui lòng chọn ngày diễn ra cho hoạt động", Toast.LENGTH_SHORT).show();
             showDatePicker();
+            return;
+        }
+
+        int startMinsCheck = parseTimeToMinutes(selectedStartTime);
+        int endMinsCheck = parseTimeToMinutes(selectedEndTime);
+        if (startMinsCheck < 0 || endMinsCheck <= startMinsCheck) {
+            selectedEndTime = getDefaultEndTimeFor(selectedStartTime);
+            binding.tvEndTime.setText(selectedEndTime);
+            Toast.makeText(this, "Giờ kết thúc không hợp lệ trong ngày! Đã đặt về mặc định (" + selectedEndTime + "), vui lòng chỉnh sửa lại.", Toast.LENGTH_LONG).show();
             return;
         }
 
@@ -351,15 +461,25 @@ public class SuaLichTrinhActivity extends AppCompatActivity {
         LichTrinh item = new LichTrinh(maChuyenDi, selectedDateDb, selectedStartTime, title, location, mapUrl, loai, notes, daDi);
 
         boolean isSuccess;
+        int savedActivityId = maHoatDong;
         if (maHoatDong > 0) {
             item.setMaHoatDong(maHoatDong);
             isSuccess = lichTrinhDAO.capNhatHoatDong(item);
         } else {
             long newId = lichTrinhDAO.themHoatDong(item);
             isSuccess = (newId > 0);
+            if (isSuccess) {
+                savedActivityId = (int) newId;
+            }
         }
 
         if (isSuccess) {
+            if (savedActivityId > 0) {
+                getSharedPreferences(PREFS_END_TIME, MODE_PRIVATE)
+                        .edit()
+                        .putString(getEndTimeKey(maChuyenDi, savedActivityId), selectedEndTime)
+                        .apply();
+            }
             if (costAmount > 0) {
                 if (existingChiPhi != null) {
                     existingChiPhi.setMaDanhMuc(maDanhMuc);
