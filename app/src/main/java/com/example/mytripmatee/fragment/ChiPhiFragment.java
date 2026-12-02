@@ -45,8 +45,13 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 public class ChiPhiFragment extends Fragment {
 
@@ -213,16 +218,7 @@ public class ChiPhiFragment extends Fragment {
         }
 
         setupFilters();
-
-        int targetTripId = getTargetTripId();
-        SharedPreferences sp = requireContext().getSharedPreferences("group_split_pref", Context.MODE_PRIVATE);
-        boolean hasCalculated = sp.getBoolean("has_calculated_split_" + targetTripId, false);
-
-        if (hasCalculated) {
-            thucHienChiaTienNhom();
-        } else {
-            datTrangThaiBanDauChiaTien();
-        }
+        capNhatHienThiChiaTien();
     }
 
     private boolean isCategorySpinnerInitialized = false;
@@ -251,6 +247,7 @@ public class ChiPhiFragment extends Fragment {
                 public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                     if (isCategorySpinnerInitialized) {
                         applyFilters();
+                        capNhatHienThiChiaTien();
                     } else {
                         isCategorySpinnerInitialized = true;
                     }
@@ -292,14 +289,7 @@ public class ChiPhiFragment extends Fragment {
             applyFilters();
             Toast.makeText(requireContext(), "Lọc theo: " + selectedTripName, Toast.LENGTH_SHORT).show();
 
-            SharedPreferences sp = requireContext().getSharedPreferences("group_split_pref", Context.MODE_PRIVATE);
-            int targetTripId = getTargetTripId();
-            boolean hasCalculated = sp.getBoolean("has_calculated_split_" + targetTripId, false);
-            if (hasCalculated) {
-                thucHienChiaTienNhom();
-            } else {
-                datTrangThaiBanDauChiaTien();
-            }
+            capNhatHienThiChiaTien();
 
             dialog.dismiss();
         });
@@ -389,10 +379,12 @@ public class ChiPhiFragment extends Fragment {
         chiPhiDaLoc.clear();
         for (ItemChiPhi item : tatCaChiPhi) {
             boolean matchTrip = (selectedTripId == -1);
-            if (!matchTrip && item.getTenChuyenDi() != null && selectedTripName != null) {
-                String itemTrip = item.getTenChuyenDi().trim();
-                String filterTrip = selectedTripName.trim();
-                matchTrip = itemTrip.equalsIgnoreCase(filterTrip) || itemTrip.contains(filterTrip) || filterTrip.contains(itemTrip);
+            if (!matchTrip) {
+                if (item.getMaChuyenDi() > 0) {
+                    matchTrip = (item.getMaChuyenDi() == selectedTripId);
+                } else if (item.getTenChuyenDi() != null && selectedTripName != null) {
+                    matchTrip = item.getTenChuyenDi().trim().equalsIgnoreCase(selectedTripName.trim());
+                }
             }
 
             boolean matchCategory = true;
@@ -481,18 +473,77 @@ public class ChiPhiFragment extends Fragment {
         }
     }
 
-    private void datTrangThaiBanDauChiaTien() {
-        int tripPos = spFilterDate != null ? spFilterDate.getSelectedItemPosition() : 0;
-        ChuyenDi targetTrip = null;
+    private String getSplitPrefKey() {
+        return selectedTripId > 0 ? "has_calculated_split_" + selectedTripId : "has_calculated_split_all";
+    }
 
-        if (danhSachChuyenDi != null && !danhSachChuyenDi.isEmpty()) {
-            if (tripPos > 0 && tripPos - 1 < danhSachChuyenDi.size()) {
-                targetTrip = danhSachChuyenDi.get(tripPos - 1);
-            } else {
-                targetTrip = danhSachChuyenDi.get(0);
+    private void capNhatHienThiChiaTien() {
+        if (getContext() == null) return;
+        SharedPreferences sp = requireContext().getSharedPreferences("group_split_pref", Context.MODE_PRIVATE);
+        boolean hasCalculated = sp.getBoolean(getSplitPrefKey(), false);
+        if (hasCalculated) {
+            thucHienChiaTienNhom();
+        } else {
+            datTrangThaiBanDauChiaTien();
+        }
+    }
+
+    private ChuyenDi findSelectedTrip() {
+        if (selectedTripId <= 0 || danhSachChuyenDi == null) return null;
+        for (ChuyenDi cd : danhSachChuyenDi) {
+            if (cd.getMaChuyenDi() == selectedTripId) {
+                return cd;
             }
         }
+        return null;
+    }
 
+    private List<Integer> getTripMemberIds(ChuyenDi trip) {
+        List<Integer> result = new ArrayList<>();
+        if (trip == null) return result;
+        List<Integer> dbMembers = chuyenDiDAO.layDanhSachIdThanhVien(trip.getMaChuyenDi());
+        if (dbMembers != null) {
+            for (Integer mId : dbMembers) {
+                if (mId != null && !result.contains(mId)) {
+                    result.add(mId);
+                }
+            }
+        }
+        if (trip.getMaNguoiDung() > 0 && !result.contains(trip.getMaNguoiDung())) {
+            result.add(trip.getMaNguoiDung());
+        }
+        return result;
+    }
+
+    private void datTrangThaiBanDauChiaTien() {
+        if (danhSachChuyenDi == null || danhSachChuyenDi.isEmpty()) {
+            if (tvSplitMemberCount != null) tvSplitMemberCount.setText("0 Người");
+            if (tvGroupSplitDetail != null) {
+                tvGroupSplitDetail.setVisibility(View.VISIBLE);
+                tvGroupSplitDetail.setText("Chưa có chuyến đi để chia tiền nhóm");
+            }
+            if (rvGroupSplit != null) rvGroupSplit.setVisibility(View.GONE);
+            return;
+        }
+
+        if (selectedTripId <= 0) {
+            Set<Integer> uniqueMembers = new LinkedHashSet<>();
+            for (ChuyenDi cd : danhSachChuyenDi) {
+                uniqueMembers.addAll(getTripMemberIds(cd));
+            }
+            int totalUniqueMembers = Math.max(1, uniqueMembers.size());
+            if (tvSplitMemberCount != null) {
+                tvSplitMemberCount.setText(totalUniqueMembers + " Người");
+            }
+            if (tvGroupSplitDetail != null) {
+                tvGroupSplitDetail.setVisibility(View.VISIBLE);
+                tvGroupSplitDetail.setText("Nhấn nút \"Tính toán chia tiền\" để tự động chia riêng từng chuyến đi và tổng hợp công nợ.");
+            }
+            if (rvGroupSplit != null) rvGroupSplit.setVisibility(View.GONE);
+            return;
+        }
+
+        ChuyenDi targetTrip = findSelectedTrip();
         if (targetTrip == null) {
             if (tvSplitMemberCount != null) tvSplitMemberCount.setText("0 Người");
             if (tvGroupSplitDetail != null) {
@@ -503,8 +554,8 @@ public class ChiPhiFragment extends Fragment {
             return;
         }
 
-        List<Integer> memberIds = chuyenDiDAO.layDanhSachIdThanhVien(targetTrip.getMaChuyenDi());
-        int totalMembers = (memberIds != null && !memberIds.isEmpty()) ? memberIds.size() : targetTrip.getSoThanhVien();
+        List<Integer> memberIds = getTripMemberIds(targetTrip);
+        int totalMembers = !memberIds.isEmpty() ? memberIds.size() : targetTrip.getSoThanhVien();
         if (totalMembers <= 0) totalMembers = 1;
 
         if (tvSplitMemberCount != null) {
@@ -539,17 +590,130 @@ public class ChiPhiFragment extends Fragment {
     }
 
     private void thucHienChiaTienNhom() {
-        int tripPos = spFilterDate != null ? spFilterDate.getSelectedItemPosition() : 0;
-        ChuyenDi targetTrip = null;
-
-        if (danhSachChuyenDi != null && !danhSachChuyenDi.isEmpty()) {
-            if (tripPos > 0 && tripPos - 1 < danhSachChuyenDi.size()) {
-                targetTrip = danhSachChuyenDi.get(tripPos - 1);
-            } else {
-                targetTrip = danhSachChuyenDi.get(0);
+        if (danhSachChuyenDi == null || danhSachChuyenDi.isEmpty()) {
+            if (tvSplitMemberCount != null) tvSplitMemberCount.setText("0 Người");
+            if (tvGroupSplitDetail != null) {
+                tvGroupSplitDetail.setVisibility(View.VISIBLE);
+                tvGroupSplitDetail.setText("Chưa có chuyến đi để chia tiền nhóm");
             }
+            if (rvGroupSplit != null) rvGroupSplit.setVisibility(View.GONE);
+            return;
         }
 
+        int currentUserId = quanLyPhien != null ? quanLyPhien.getMaNguoiDung() : 1;
+        if (currentUserId <= 0) currentUserId = 1;
+
+        // Trường hợp lọc "Tất cả chuyến đi": chia riêng từng chuyến đi theo đúng thành viên tham gia chuyến đó rồi tổng hợp
+        if (selectedTripId <= 0) {
+            Set<Integer> uniqueMembers = new LinkedHashSet<>();
+            for (ChuyenDi cd : danhSachChuyenDi) {
+                uniqueMembers.addAll(getTripMemberIds(cd));
+            }
+            int totalUniqueMembers = Math.max(1, uniqueMembers.size());
+            if (tvSplitMemberCount != null) {
+                tvSplitMemberCount.setText(totalUniqueMembers + " Người");
+            }
+
+            if (chiPhiDaLoc == null || chiPhiDaLoc.isEmpty()) {
+                if (tvGroupSplitDetail != null) {
+                    tvGroupSplitDetail.setVisibility(View.VISIBLE);
+                    tvGroupSplitDetail.setText("Chưa có khoản chi tiêu nào để chia tiền nhóm");
+                }
+                if (rvGroupSplit != null) rvGroupSplit.setVisibility(View.GONE);
+                return;
+            }
+
+            Map<Integer, Long> groupSpentByTrip = new HashMap<>();
+            for (ItemChiPhi cp : chiPhiDaLoc) {
+                if (!cp.isCaNhan() && cp.getSoTien() > 0 && cp.getMaChuyenDi() > 0) {
+                    Long curObj = groupSpentByTrip.get(cp.getMaChuyenDi());
+                    long cur = curObj != null ? curObj : 0L;
+                    groupSpentByTrip.put(cp.getMaChuyenDi(), cur + cp.getSoTien());
+                }
+            }
+
+            long grandGroupTotalSpent = 0;
+            long myTotalShare = 0;
+            // Giá trị > 0: thành viên đó nợ tôi; Giá trị < 0: tôi nợ thành viên đó
+            Map<Integer, Long> netDebtByMember = new LinkedHashMap<>();
+
+            for (ChuyenDi cd : danhSachChuyenDi) {
+                Long tripSpentObj = groupSpentByTrip.get(cd.getMaChuyenDi());
+                if (tripSpentObj == null || tripSpentObj <= 0) continue;
+
+                long tripSpent = tripSpentObj;
+                List<Integer> memberIds = getTripMemberIds(cd);
+                int tripMemberCount = !memberIds.isEmpty() ? memberIds.size() : cd.getSoThanhVien();
+                if (tripMemberCount <= 0) tripMemberCount = 1;
+
+                long tripFairShare = tripSpent / tripMemberCount;
+                grandGroupTotalSpent += tripSpent;
+
+                if (memberIds.contains(currentUserId) || cd.getMaNguoiDung() == currentUserId) {
+                    myTotalShare += tripFairShare;
+                }
+
+                if (tripMemberCount > 1) {
+                    int creatorId = cd.getMaNguoiDung();
+                    if (currentUserId == creatorId) {
+                        for (int mId : memberIds) {
+                            if (mId != currentUserId) {
+                                Long prevObj = netDebtByMember.get(mId);
+                                long prev = prevObj != null ? prevObj : 0L;
+                                netDebtByMember.put(mId, prev + tripFairShare);
+                            }
+                        }
+                    } else if (memberIds.contains(currentUserId)) {
+                        Long prevObj = netDebtByMember.get(creatorId);
+                        long prev = prevObj != null ? prevObj : 0L;
+                        netDebtByMember.put(creatorId, prev - tripFairShare);
+                    }
+                }
+            }
+
+            if (grandGroupTotalSpent <= 0) {
+                if (tvGroupSplitDetail != null) {
+                    tvGroupSplitDetail.setVisibility(View.VISIBLE);
+                    tvGroupSplitDetail.setText("Chưa có khoản chi tiêu chung (lịch trình) nào để chia tiền nhóm");
+                }
+                if (rvGroupSplit != null) rvGroupSplit.setVisibility(View.GONE);
+                return;
+            }
+
+            List<ItemChiaTien> danhSachChiaTien = new ArrayList<>();
+            danhSachChiaTien.add(new ItemChiaTien("C", true, "Tổng chi phí chuyến đi & lịch trình", grandGroupTotalSpent));
+
+            if (netDebtByMember.isEmpty()) {
+                danhSachChiaTien.add(new ItemChiaTien("M", true, "Chia đều cá nhân", myTotalShare));
+            } else {
+                danhSachChiaTien.add(new ItemChiaTien("M", true, "Phần của tôi (tính riêng từng chuyến)", myTotalShare));
+                for (Map.Entry<Integer, Long> entry : netDebtByMember.entrySet()) {
+                    int otherId = entry.getKey();
+                    long netAmount = entry.getValue();
+                    if (netAmount == 0) continue;
+
+                    NguoiDung nd = nguoiDungDAO.layTheoId(otherId);
+                    String ten = (nd != null && nd.getHoTen() != null && !nd.getHoTen().isEmpty())
+                            ? nd.getHoTen()
+                            : (nd != null ? nd.getTenDangNhap() : "Thành viên");
+
+                    if (netAmount > 0) {
+                        String initial = !ten.isEmpty() ? String.valueOf(ten.charAt(0)).toUpperCase() : "N";
+                        danhSachChiaTien.add(new ItemChiaTien(initial, false, ten + " nợ / cần đóng", netAmount));
+                    } else {
+                        danhSachChiaTien.add(new ItemChiaTien("T", false, "Tôi nợ " + ten + " / cần đóng", -netAmount));
+                    }
+                }
+            }
+
+            if (tvGroupSplitDetail != null) tvGroupSplitDetail.setVisibility(View.GONE);
+            if (rvGroupSplit != null) rvGroupSplit.setVisibility(View.VISIBLE);
+            if (adapterChiaTien != null) adapterChiaTien.setDanhSach(danhSachChiaTien);
+            return;
+        }
+
+        // Trường hợp lọc theo 1 chuyến đi cụ thể
+        ChuyenDi targetTrip = findSelectedTrip();
         if (targetTrip == null) {
             if (tvSplitMemberCount != null) tvSplitMemberCount.setText("0 Người");
             if (tvGroupSplitDetail != null) {
@@ -560,8 +724,8 @@ public class ChiPhiFragment extends Fragment {
             return;
         }
 
-        List<Integer> memberIds = chuyenDiDAO.layDanhSachIdThanhVien(targetTrip.getMaChuyenDi());
-        int totalMembers = (memberIds != null && !memberIds.isEmpty()) ? memberIds.size() : targetTrip.getSoThanhVien();
+        List<Integer> memberIds = getTripMemberIds(targetTrip);
+        int totalMembers = !memberIds.isEmpty() ? memberIds.size() : targetTrip.getSoThanhVien();
         if (totalMembers <= 0) totalMembers = 1;
 
         if (tvSplitMemberCount != null) {
@@ -579,7 +743,7 @@ public class ChiPhiFragment extends Fragment {
 
         long groupTotalSpent = 0;
         for (ItemChiPhi cp : chiPhiDaLoc) {
-            if (!cp.isCaNhan() && cp.getSoTien() > 0) {
+            if (!cp.isCaNhan() && cp.getSoTien() > 0 && cp.getMaChuyenDi() == targetTrip.getMaChuyenDi()) {
                 groupTotalSpent += cp.getSoTien();
             }
         }
@@ -607,8 +771,7 @@ public class ChiPhiFragment extends Fragment {
         }
 
         // 3. Dòng các thành viên cần đóng / nợ theo góc nhìn từng tài khoản
-        if (totalMembers > 1 && memberIds != null) {
-            int currentUserId = quanLyPhien != null ? quanLyPhien.getMaNguoiDung() : 1;
+        if (totalMembers > 1 && !memberIds.isEmpty()) {
             int creatorId = targetTrip.getMaNguoiDung();
 
             if (currentUserId == creatorId) {
@@ -925,9 +1088,8 @@ public class ChiPhiFragment extends Fragment {
     private void setupActionButtons() {
         if (btnAutoSplit != null) {
             btnAutoSplit.setOnClickListener(v -> {
-                int targetTripId = getTargetTripId();
                 SharedPreferences sp = requireContext().getSharedPreferences("group_split_pref", Context.MODE_PRIVATE);
-                sp.edit().putBoolean("has_calculated_split_" + targetTripId, true).apply();
+                sp.edit().putBoolean(getSplitPrefKey(), true).apply();
 
                 thucHienChiaTienNhom();
                 Toast.makeText(requireContext(), "Đã tính toán chia tiền nhóm!", Toast.LENGTH_SHORT).show();
